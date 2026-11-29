@@ -133,12 +133,69 @@ def shorten(text: str | None, limit: int = 900) -> str:
     return cleaned if len(cleaned) <= limit else cleaned[: limit - 3] + "..."
 
 
-def code_block(text: str | None, limit: int = 1500) -> str:
+def code_block(text: str | None, limit: int | None = 1500) -> str:
     body = text if text else "(no content)"
     body = body.replace("```", "`\u200b``")
-    if len(body) > limit:
+    if limit is not None and len(body) > limit:
         body = body[: limit - 3] + "..."
     return f"```\n{body}\n```"
+
+
+def split_log_content(content: str, limit: int = 1900) -> list[str]:
+    """Split long log text into Discord-sized chunks.
+
+    Splits on line boundaries. When a split lands inside a code block,
+    the fence is closed at the end of the chunk and reopened at the
+    start of the next one, so every chunk renders as valid markdown
+    and message contents stay inside code blocks.
+    """
+    if len(content) <= limit:
+        return [content]
+    chunks: list[str] = []
+    current: list[str] = []
+    in_fence = False
+
+    def current_length() -> int:
+        return sum(len(part) for part in current) + max(0, len(current) - 1)
+
+    def flush() -> None:
+        nonlocal current
+        if not current:
+            return
+        text = "\n".join(current)
+        if in_fence:
+            text += "\n```"
+        chunks.append(text)
+        current = ["```"] if in_fence else []
+
+    for raw_line in content.split("\n"):
+        line = raw_line
+        while len(line) > limit - 8:
+            room = limit - 8 - current_length() - (1 if current else 0)
+            if room <= 0:
+                flush()
+                room = limit - 8 - current_length()
+            piece, line = line[:room], line[room:]
+            current.append(piece)
+            flush()
+        toggles = line.strip().startswith("```")
+        inside_after = in_fence ^ toggles
+        projected = (
+            current_length()
+            + (1 if current else 0)
+            + len(line)
+            + (4 if inside_after else 0)
+        )
+        if current and projected > limit:
+            flush()
+        current.append(line)
+        in_fence = inside_after
+    if current:
+        text = "\n".join(current)
+        if in_fence:
+            text += "\n```"
+        chunks.append(text)
+    return chunks
 
 
 def allowed_text(value: bool) -> str:
@@ -1528,8 +1585,12 @@ class CacheBot(discord.Client):
         if not channel:
             return
         try:
-            for start in range(0, len(content), 1900):
-                await channel.send(content[start : start + 1900], silent=True)
+            for chunk in split_log_content(content):
+                await channel.send(
+                    chunk,
+                    silent=True,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
         except discord.Forbidden:
             logger.warning("Cannot send logs to channel %s in guild %s", channel.id, guild.id)
         except discord.HTTPException:
@@ -2393,9 +2454,9 @@ class CacheBot(discord.Client):
                         f"({author_id or 'Unknown'}) in {channel_label(channel)}"
                     ),
                     "Before:",
-                    code_block(before_content),
+                    code_block(before_content, limit=None),
                     "After:",
-                    code_block(after_content),
+                    code_block(after_content, limit=None),
                 ]
             ),
         )
@@ -2451,7 +2512,7 @@ class CacheBot(discord.Client):
                         f"Message {payload.message_id} deleted from {author} "
                         f"in {channel_label(channel)}:"
                     ),
-                    code_block(content),
+                    code_block(content, limit=None),
                 ]
             ),
         )
