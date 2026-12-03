@@ -210,9 +210,16 @@ def actor_label(user: discord.abc.User | None) -> str:
     return user_label(user) if user else "Unknown"
 
 
-def channel_label(channel: discord.abc.GuildChannel | None) -> str:
+def channel_label(
+    channel: discord.abc.GuildChannel | discord.Thread | None,
+) -> str:
     if isinstance(channel, discord.TextChannel):
         return f"#{channel.name}"
+    if isinstance(channel, discord.Thread):
+        parent = channel.parent
+        if parent is not None:
+            return f"#{parent.name} / {channel.name} (thread)"
+        return f"#{channel.name} (thread)"
     return channel.name if channel else "Unknown"
 
 
@@ -1577,6 +1584,17 @@ class CacheBot(discord.Client):
                     )
         return None
 
+    async def resolve_log_channel(
+        self, guild: discord.Guild, channel_id: int
+    ) -> discord.abc.GuildChannel | discord.Thread | None:
+        channel = guild.get_channel_or_thread(channel_id)
+        if channel is not None:
+            return channel
+        try:
+            return await guild.fetch_channel(channel_id)
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            return None
+
     async def send_server_log(self, guild: discord.Guild, content: str) -> None:
         settings = await self.db.settings(guild.id)
         if not settings["notify_events_enabled"]:
@@ -1659,7 +1677,7 @@ class CacheBot(discord.Client):
         emoji: str,
         event_type: str,
     ) -> None:
-        channel = guild.get_channel(channel_id)
+        channel = await self.resolve_log_channel(guild, channel_id)
         if event_type == "add":
             action = "reacted with"
         elif event_type == "remove":
@@ -2444,7 +2462,7 @@ class CacheBot(discord.Client):
         if not should_log_edit:
             return
 
-        channel = guild.get_channel(payload.channel_id)
+        channel = await self.resolve_log_channel(guild, payload.channel_id)
         await self.send_server_log(
             guild,
             "\n".join(
@@ -2503,7 +2521,7 @@ class CacheBot(discord.Client):
             author = f"{stored['author_name']} ({stored['author_id']})"
             content = stored["content"]
 
-        channel = guild.get_channel(payload.channel_id)
+        channel = await self.resolve_log_channel(guild, payload.channel_id)
         await self.send_server_log(
             guild,
             "\n".join(
